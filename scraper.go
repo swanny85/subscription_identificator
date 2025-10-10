@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/chromedp/chromedp"
 )
 
 type Scraper struct {
@@ -30,7 +31,9 @@ func (s *Scraper) FetchWebsite(domain string) (*goquery.Document, error) {
 		return nil, err
 	}
 
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 
 	resp, err := s.client.Do(req)
 	if err != nil {
@@ -38,7 +41,9 @@ func (s *Scraper) FetchWebsite(domain string) (*goquery.Document, error) {
 		if strings.HasPrefix(url, "http://") {
 			url = strings.Replace(url, "http://", "https://", 1)
 			req, _ = http.NewRequestWithContext(context.Background(), "GET", url, nil)
-			req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+			req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 			resp, err = s.client.Do(req)
 			if err != nil {
 				return nil, err
@@ -102,4 +107,54 @@ func (s *Scraper) resolveURL(href, baseURL string) string {
 	}
 
 	return baseURL + "/" + href
+}
+
+// FetchWebsiteWithHeadlessBrowser uses chromedp to fetch a website and render JavaScript
+func (s *Scraper) FetchWebsiteWithHeadlessBrowser(domain string) (*goquery.Document, error) {
+	url := s.normalizeURL(domain)
+
+	// Create context with timeout
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	// Create allocator context for headless chrome
+	allocCtx, allocCancel := chromedp.NewExecAllocator(ctx,
+		append(chromedp.DefaultExecAllocatorOptions[:],
+			chromedp.Flag("headless", true),
+			chromedp.Flag("disable-gpu", true),
+			chromedp.Flag("no-sandbox", true),
+			chromedp.Flag("disable-dev-shm-usage", true),
+			chromedp.Flag("disable-blink-features", "AutomationControlled"),
+			chromedp.UserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+		)...,
+	)
+	defer allocCancel()
+
+	// Create chrome instance
+	chromeCtx, chromeCancel := chromedp.NewContext(allocCtx)
+	defer chromeCancel()
+
+	// Navigate and wait for page to load
+	var htmlContent string
+	err := chromedp.Run(chromeCtx,
+		chromedp.Navigate(url),
+		// Wait for body to be present
+		chromedp.WaitVisible("body", chromedp.ByQuery),
+		// Wait a bit for JavaScript to execute
+		chromedp.Sleep(3*time.Second),
+		// Get the full HTML
+		chromedp.OuterHTML("html", &htmlContent, chromedp.ByQuery),
+	)
+
+	if err != nil {
+		return nil, fmt.Errorf("chromedp error: %w", err)
+	}
+
+	// Parse the HTML with goquery
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(htmlContent))
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse HTML: %w", err)
+	}
+
+	return doc, nil
 }

@@ -187,6 +187,41 @@ func processFile(filename string) error {
 			}
 		}
 
+		// If no subscription detected, try with headless browser (for JavaScript-heavy sites)
+		if !result.IsSubscription {
+			fmt.Printf("  🌐 Retrying with headless browser for JavaScript content...\n")
+			headlessDoc, err := scraper.FetchWebsiteWithHeadlessBrowser(domain)
+			if err == nil {
+				headlessResult := analyzer.Analyze(headlessDoc)
+
+				// If headless browser found subscription indicators, use those results
+				if headlessResult.IsSubscription {
+					result.IsSubscription = true
+					result.Prices = append(result.Prices, headlessResult.Prices...)
+					fmt.Printf("  ✨ Detected via headless browser!\n")
+				}
+
+				// Also try pricing page with headless browser if found
+				if !result.IsSubscription {
+					headlessPricingURL := scraper.FindPricingPage(headlessDoc, domain)
+					if headlessPricingURL != "" && headlessPricingURL != pricingURL {
+						fmt.Printf("  📄 Found pricing page via headless: %s\n", headlessPricingURL)
+						headlessPricingDoc, err := scraper.FetchWebsiteWithHeadlessBrowser(headlessPricingURL)
+						if err == nil {
+							headlessPricingResult := analyzer.Analyze(headlessPricingDoc)
+							if headlessPricingResult.IsSubscription {
+								result.IsSubscription = true
+								result.Prices = append(result.Prices, headlessPricingResult.Prices...)
+								fmt.Printf("  ✨ Detected via headless browser pricing page!\n")
+							}
+						}
+					}
+				}
+			} else {
+				fmt.Printf("  ⚠️  Headless browser error: %v\n", err)
+			}
+		}
+
 		// Deduplicate prices
 		priceMap := make(map[string]bool)
 		uniquePrices := []string{}
