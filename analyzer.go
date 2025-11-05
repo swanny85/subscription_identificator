@@ -9,6 +9,8 @@ import (
 
 type AnalysisResult struct {
 	IsSubscription bool
+	IsLeadGen      bool
+	BusinessType   string
 	Prices         []string
 }
 
@@ -21,6 +23,17 @@ type Analyzer struct {
 	paymentTerms         []string
 	pricingPageKeywords  []string
 	pricePatterns        []*regexp.Regexp
+	// Lead Gen keywords
+	leadGenCoreKeywords        []string
+	leadGenB2BKeywords         []string
+	leadGenAppointmentKeywords []string
+	leadGenOutreachKeywords    []string
+	leadGenServiceKeywords     []string
+	// Business Type keywords
+	agencyKeywords     []string
+	consultingKeywords []string
+	saasTypeKeywords   []string
+	ecommerceKeywords  []string
 }
 
 func NewAnalyzer() *Analyzer {
@@ -77,12 +90,65 @@ func NewAnalyzer() *Analyzer {
 			regexp.MustCompile(`GBP\s*\d+(?:\.\d{2})?`),
 			regexp.MustCompile(`\d+(?:\.\d{2})?\s*(?:USD|EUR|GBP|dollars?|euros?|pounds?)`),
 		},
+		// Lead Gen keywords
+		leadGenCoreKeywords: []string{
+			"lead generation", "lead gen", "b2b lead gen", "b2b lead generation",
+			"appointment setting", "appointment setter", "cold email", "cold emailing",
+			"cold outreach", "outreach services", "outbound sales",
+			"sales outreach", "email outreach", "lead generation services",
+		},
+		leadGenB2BKeywords: []string{
+			"sales development", "sdr services", "sdr outsourcing",
+			"bdr services", "bdr outsourcing", "business development representative",
+			"sales development representative", "prospecting services",
+			"lead qualification", "sales qualified leads", "sql generation",
+			"mql generation", "marketing qualified leads",
+		},
+		leadGenAppointmentKeywords: []string{
+			"book appointments", "schedule appointments", "fill your calendar",
+			"calendar filling", "meeting booking", "demo booking",
+			"sales meetings", "qualified appointments", "appointment generation",
+		},
+		leadGenOutreachKeywords: []string{
+			"cold calling", "cold call", "email campaigns", "outbound campaigns",
+			"multichannel outreach", "linkedin outreach", "social selling",
+			"outbound lead generation", "outbound prospecting",
+		},
+		leadGenServiceKeywords: []string{
+			"our services", "what we do", "services we offer",
+			"we help", "we generate", "we book", "we set",
+			"pipeline generation", "sales pipeline", "qualified leads",
+			"we specialize in", "we provide",
+		},
+		// Business Type keywords
+		agencyKeywords: []string{
+			"marketing agency", "creative agency", "advertising agency",
+			"brand agency", "digital agency", "media agency",
+			"full-service agency", "branding agency", "design agency",
+		},
+		consultingKeywords: []string{
+			"consulting", "consultant", "consultants", "advisory",
+			"strategy consulting", "management consulting", "business consulting",
+			"strategic advisor", "consulting firm", "consulting services",
+		},
+		saasTypeKeywords: []string{
+			"software", "platform", "saas", "cloud-based",
+			"web app", "application", "tool", "solution",
+			"software platform", "cloud platform",
+		},
+		ecommerceKeywords: []string{
+			"shop", "store", "buy online", "e-commerce", "ecommerce",
+			"online store", "add to cart", "shopping cart",
+			"buy now", "purchase", "products for sale",
+		},
 	}
 }
 
 func (a *Analyzer) Analyze(doc *goquery.Document) AnalysisResult {
 	result := AnalysisResult{
 		IsSubscription: false,
+		IsLeadGen:      false,
+		BusinessType:   "",
 		Prices:         []string{},
 	}
 
@@ -125,6 +191,18 @@ func (a *Analyzer) Analyze(doc *goquery.Document) AnalysisResult {
 	if subscriptionScore >= 2 || (subscriptionScore >= 1 && len(result.Prices) > 0) {
 		result.IsSubscription = true
 	}
+
+	// Use scoring system to detect lead gen service
+	leadGenScore := a.calculateLeadGenScore(doc)
+
+	// Mark as lead gen if score is high enough
+	// Score >= 2: Strong indicators present
+	if leadGenScore >= 2 {
+		result.IsLeadGen = true
+	}
+
+	// Detect business type
+	result.BusinessType = a.detectBusinessType(doc, result.IsLeadGen, result.IsSubscription)
 
 	// Limit prices to the most relevant ones
 	if len(result.Prices) > 5 {
@@ -206,6 +284,97 @@ func (a *Analyzer) calculateSubscriptionScore(doc *goquery.Document) int {
 	}
 
 	return score
+}
+
+// calculateLeadGenScore assigns points for lead generation service indicators
+func (a *Analyzer) calculateLeadGenScore(doc *goquery.Document) int {
+	score := 0
+	bodyText := strings.ToLower(doc.Find("body").Text())
+
+	// Check for core lead gen keywords (1 point)
+	for _, keyword := range a.leadGenCoreKeywords {
+		if strings.Contains(bodyText, keyword) {
+			score++
+			break
+		}
+	}
+
+	// Check for B2B/sales development keywords (1 point)
+	for _, keyword := range a.leadGenB2BKeywords {
+		if strings.Contains(bodyText, keyword) {
+			score++
+			break
+		}
+	}
+
+	// Check for appointment keywords (1 point)
+	for _, keyword := range a.leadGenAppointmentKeywords {
+		if strings.Contains(bodyText, keyword) {
+			score++
+			break
+		}
+	}
+
+	// Check for outreach keywords (1 point)
+	for _, keyword := range a.leadGenOutreachKeywords {
+		if strings.Contains(bodyText, keyword) {
+			score++
+			break
+		}
+	}
+
+	// Check for service page indicators (1 point)
+	for _, keyword := range a.leadGenServiceKeywords {
+		if strings.Contains(bodyText, keyword) {
+			score++
+			break
+		}
+	}
+
+	return score
+}
+
+// detectBusinessType determines the primary business type
+func (a *Analyzer) detectBusinessType(doc *goquery.Document, isLeadGen bool, isSubscription bool) string {
+	bodyText := strings.ToLower(doc.Find("body").Text())
+
+	// Priority 1: Lead Gen Service
+	if isLeadGen {
+		return "Lead Gen Service"
+	}
+
+	// Priority 2: SaaS/Software
+	if isSubscription {
+		for _, keyword := range a.saasTypeKeywords {
+			if strings.Contains(bodyText, keyword) {
+				return "SaaS/Software"
+			}
+		}
+	}
+
+	// Priority 3: Marketing/Agency
+	for _, keyword := range a.agencyKeywords {
+		if strings.Contains(bodyText, keyword) {
+			return "Marketing/Agency"
+		}
+	}
+
+	// Priority 4: Consulting
+	for _, keyword := range a.consultingKeywords {
+		if strings.Contains(bodyText, keyword) {
+			return "Consulting"
+		}
+	}
+
+	// Priority 5: E-commerce
+	for _, keyword := range a.ecommerceKeywords {
+		if strings.Contains(bodyText, keyword) {
+			return "E-commerce"
+		}
+	}
+
+	// Default: Other
+	return "Other"
 }
 
 func (a *Analyzer) isExcludedSection(sel *goquery.Selection) bool {

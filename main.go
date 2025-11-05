@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -86,6 +87,52 @@ func getCSVAndExcelFiles() []string {
 	return files
 }
 
+func selectDetectionMode() (int, error) {
+	modes := []string{
+		"Find Subscription-Based Services",
+		"Find Lead Generation Services",
+	}
+
+	items := make([]list.Item, len(modes))
+	for i, mode := range modes {
+		items[i] = item(mode)
+	}
+
+	const defaultWidth = 60
+	const listHeight = 8
+
+	delegate := list.NewDefaultDelegate()
+	delegate.SetSpacing(0)
+
+	l := list.New(items, delegate, defaultWidth, listHeight)
+	l.Title = "Select Detection Mode"
+	l.SetShowStatusBar(false)
+	l.SetFilteringEnabled(false)
+	l.SetShowHelp(true)
+
+	m := model{list: l}
+
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	result, err := p.Run()
+	if err != nil {
+		return 0, err
+	}
+
+	finalModel := result.(model)
+	if finalModel.choice == "" {
+		return 0, fmt.Errorf("no mode selected")
+	}
+
+	// Return 1 for subscription, 2 for lead gen
+	for i, mode := range modes {
+		if finalModel.choice == mode {
+			return i + 1, nil
+		}
+	}
+
+	return 0, fmt.Errorf("invalid mode selected")
+}
+
 func selectFile(files []string) (string, error) {
 	items := make([]list.Item, len(files))
 	for i, file := range files {
@@ -120,8 +167,14 @@ func selectFile(files []string) (string, error) {
 	return finalModel.choice, nil
 }
 
-func processFile(filename string) error {
-	fmt.Printf("\n📋 Processing file: %s\n", filename)
+func processFile(filename string, detectionMode int) error {
+	// Display the selected mode
+	if detectionMode == 1 {
+		fmt.Printf("\n🔍 Mode: Subscription Detection\n")
+	} else {
+		fmt.Printf("\n🔍 Mode: Lead Generation Service Detection\n")
+	}
+	fmt.Printf("📋 Processing file: %s\n", filename)
 
 	// Initialize components
 	// When called from interactive mode, we're already in the right directory
@@ -142,15 +195,59 @@ func processFile(filename string) error {
 
 	fmt.Printf("Found %d rows to process\n\n", len(data))
 
+	// Find the domain column index
+	domainColIndex := -1
+	if len(data) > 0 && len(data[0]) > 0 {
+		for i, header := range data[0] {
+			headerLower := strings.ToLower(strings.TrimSpace(header))
+			if headerLower == "domain" || headerLower == "company domain" {
+				domainColIndex = i
+				fmt.Printf("Found domain column at index %d: %s\n\n", i, header)
+				break
+			}
+		}
+	}
+
+	// If no header found, assume column 0 is domain
+	if domainColIndex == -1 {
+		domainColIndex = 0
+		fmt.Printf("No domain column header found, using column 0\n\n")
+	}
+
 	// Process each row
 	for i, row := range data {
 		if len(row) == 0 {
 			continue
 		}
 
-		domain := strings.TrimSpace(row[0])
-		if domain == "" || strings.HasPrefix(strings.ToLower(domain), "domain") {
-			// Skip header or empty domains
+		// Handle header row - add new column headers
+		if i == 0 {
+			headerLower := strings.ToLower(strings.TrimSpace(row[domainColIndex]))
+			if headerLower == "domain" || headerLower == "company domain" {
+				// This is a header row, add new headers after domain column based on mode
+				newRow := make([]string, 0, len(row)+3)
+				newRow = append(newRow, row[:domainColIndex+1]...)
+
+				if detectionMode == 1 {
+					// Subscription mode: only add Subscription Status
+					newRow = append(newRow, "Subscription Status")
+				} else {
+					// Lead Gen mode: add Lead Gen Status and Business Type
+					newRow = append(newRow, "Lead Gen Status", "Business Type")
+				}
+
+				newRow = append(newRow, row[domainColIndex+1:]...)
+				data[i] = newRow
+				continue
+			}
+		}
+
+		// Get domain from the correct column
+		if len(row) <= domainColIndex {
+			continue
+		}
+		domain := strings.TrimSpace(row[domainColIndex])
+		if domain == "" {
 			continue
 		}
 
@@ -160,12 +257,22 @@ func processFile(filename string) error {
 		doc, err := scraper.FetchWebsite(domain)
 		if err != nil {
 			fmt.Printf("  ❌ Error fetching website: %v\n", err)
-			// Ensure row has at least 2 columns
-			for len(row) < 2 {
-				row = append(row, "")
+			// Insert error columns after domain column based on mode
+			newRow := make([]string, 0, len(row)+3)
+			newRow = append(newRow, row[:domainColIndex+1]...)
+
+			if detectionMode == 1 {
+				// Subscription mode: only add error for subscription status
+				newRow = append(newRow, "Error: Could not access website")
+			} else {
+				// Lead Gen mode: add error for both columns
+				newRow = append(newRow, "Error: Could not access website", "")
 			}
-			row[1] = "Error: Could not access website"
-			data[i] = row
+
+			if len(row) > domainColIndex+1 {
+				newRow = append(newRow, row[domainColIndex+1:]...)
+			}
+			data[i] = newRow
 			continue
 		}
 
@@ -233,32 +340,57 @@ func processFile(filename string) error {
 		}
 		result.Prices = uniquePrices
 
-		// Update the row
-		for len(row) < 2 {
-			row = append(row, "")
-		}
+		// Build new row with results inserted after domain column based on mode
+		var newRow []string
 
-		if result.IsSubscription {
-			row[1] = "Yes - Subscription Model"
-			fmt.Printf("  ✅ Subscription model detected\n")
+		if detectionMode == 1 {
+			// Subscription mode: only add subscription status and prices
+			newRow = make([]string, 0, len(row)+1+len(result.Prices))
+
+			// Add everything up to and including the domain column
+			newRow = append(newRow, row[:domainColIndex+1]...)
+
+			// Add subscription status
+			if result.IsSubscription {
+				newRow = append(newRow, "Yes")
+				fmt.Printf("  ✅ Subscription model detected\n")
+			} else {
+				newRow = append(newRow, "No")
+				fmt.Printf("  ⚪ No subscription model detected\n")
+			}
+
+			// Add prices
+			if len(result.Prices) > 0 {
+				fmt.Printf("  💰 Prices found: %s\n", strings.Join(result.Prices, ", "))
+				newRow = append(newRow, result.Prices...)
+			}
 		} else {
-			row[1] = "No - Not a subscription"
-			fmt.Printf("  ⚪ No subscription model detected\n")
+			// Lead Gen mode: add lead gen status and business type
+			newRow = make([]string, 0, len(row)+2)
+
+			// Add everything up to and including the domain column
+			newRow = append(newRow, row[:domainColIndex+1]...)
+
+			// Add lead gen status
+			if result.IsLeadGen {
+				newRow = append(newRow, "Yes")
+				fmt.Printf("  🎯 Lead Gen service detected\n")
+			} else {
+				newRow = append(newRow, "No")
+				fmt.Printf("  ⚪ No lead gen service detected\n")
+			}
+
+			// Add business type
+			newRow = append(newRow, result.BusinessType)
+			fmt.Printf("  🏢 Business Type: %s\n", result.BusinessType)
 		}
 
-		// Add prices to columns 3+
-		if len(result.Prices) > 0 {
-			fmt.Printf("  💰 Prices found: %s\n", strings.Join(result.Prices, ", "))
-			// Ensure we have enough columns
-			for len(row) < 2+len(result.Prices) {
-				row = append(row, "")
-			}
-			for j, price := range result.Prices {
-				row[2+j] = price
-			}
+		// Add any remaining columns from original row
+		if len(row) > domainColIndex+1 {
+			newRow = append(newRow, row[domainColIndex+1:]...)
 		}
 
-		data[i] = row
+		data[i] = newRow
 		fmt.Println()
 	}
 
@@ -273,12 +405,17 @@ func processFile(filename string) error {
 }
 
 func main() {
+	// Define command-line flags
+	modeFlag := flag.Int("mode", 0, "Detection mode: 1 for Subscription, 2 for Lead Gen")
+	flag.Parse()
+
 	fmt.Println("🔍 Subscription Identifier")
 	fmt.Println("==========================")
 	fmt.Println()
 
-	// Change to executable's directory if running without arguments
-	if len(os.Args) <= 1 {
+	// Change to executable's directory if running without positional arguments
+	args := flag.Args()
+	if len(args) == 0 {
 		execPath, err := os.Executable()
 		if err == nil {
 			execDir := filepath.Dir(execPath)
@@ -288,12 +425,40 @@ func main() {
 	}
 
 	var selectedFile string
+	var detectionMode int
+
+	// Check if mode was provided via flag
+	if *modeFlag > 0 {
+		if *modeFlag != 1 && *modeFlag != 2 {
+			fmt.Println("❌ Invalid mode. Use 1 for Subscription or 2 for Lead Gen")
+			os.Exit(1)
+		}
+		detectionMode = *modeFlag
+	}
 
 	// Check if file was provided as command-line argument
-	if len(os.Args) > 1 {
-		selectedFile = os.Args[1]
+	if len(args) > 0 {
+		selectedFile = args[0]
 		fmt.Printf("Processing file from command-line: %s\n", selectedFile)
+
+		// If mode not set via flag, prompt for it
+		if detectionMode == 0 {
+			var err error
+			detectionMode, err = selectDetectionMode()
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
 	} else {
+		// Interactive mode: select detection mode first (if not set via flag)
+		if detectionMode == 0 {
+			var err error
+			detectionMode, err = selectDetectionMode()
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+
 		// Get list of CSV and Excel files
 		files := getCSVAndExcelFiles()
 		if len(files) == 0 {
@@ -312,16 +477,16 @@ func main() {
 	}
 
 	// Process the selected file
-	if err := processFile(selectedFile); err != nil {
+	if err := processFile(selectedFile, detectionMode); err != nil {
 		fmt.Printf("❌ Error: %v\n", err)
-		if len(os.Args) <= 1 {
+		if len(args) == 0 {
 			fmt.Println("\nPress Enter to exit...")
 			fmt.Scanln()
 		}
 		os.Exit(1)
 	}
 
-	if len(os.Args) <= 1 {
+	if len(args) == 0 {
 		fmt.Println("\nPress Enter to exit...")
 		fmt.Scanln()
 	}
